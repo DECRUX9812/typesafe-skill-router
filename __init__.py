@@ -59,7 +59,7 @@ DEFAULTS: Dict[str, Any] = {
     "model": "jev-latest",
     "base_url": "",            # default https://api.typesafe.ai
     "roster_dir": "",          # default <hermes home>/skills
-    "cache_path": "",          # default <hermes home>/plugins/<plugin>/cache.json
+    "cache_path": "",          # default <hermes home>/plugin-state/<plugin>/cache.json
     "log_path": "",            # default <hermes home>/logs/<plugin>.log
 }
 
@@ -134,7 +134,7 @@ def _settings(ctx: Any) -> Dict[str, Any]:
 
 
 def _state_dir() -> Path:
-    return hermes_home() / "plugins" / PLUGIN_NAME
+    return hermes_home() / "plugin-state" / PLUGIN_NAME  # never inside the plugin dir: Hermes hashes it into the env key
 
 
 def cache_path(ctx: Any) -> Path:

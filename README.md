@@ -67,7 +67,7 @@ Under `plugins.entries.typesafe-skill-router.settings` in `config.yaml` (all opt
 | `suggest_chars` | `4000` | Requests longer than this are left alone. |
 | `model` / `base_url` | `jev-latest` / TypeSafe API | Endpoint overrides. |
 | `roster_dir` | `<hermes home>/skills` | Where the roster is read from. |
-| `cache_path` | `<hermes home>/plugins/typesafe-skill-router/cache.json` | Answers are cached by request. |
+| `cache_path` | `<hermes home>/plugin-state/typesafe-skill-router/cache.json` | Answers are cached by request. Kept outside the plugin directory, because Hermes rebuilds the plugin environment whenever a file inside it changes. |
 | `log_path` | `<hermes home>/logs/typesafe-skill-router.log` | One line per routed turn. |
 
 Thresholds live in code, and the answers are cached, so re-tuning them costs nothing: change a
