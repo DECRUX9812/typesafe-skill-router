@@ -21,7 +21,32 @@ except ImportError:  # pragma: no cover
 
 INDEX_WIDTH = 60  # Hermes truncates index descriptions at 60 chars
 DEFAULT_EXCERPT_CHARS = 700
+MAX_SKILL_NAME_CHARS = 64
 FRONTMATTER_RE = re.compile(r"^---\s*\n(.*?)\n---\s*\n", re.DOTALL)
+
+
+def sanitize_skill_name(name: str) -> str:
+    """Make a skill name safe to interpolate into the injected block.
+
+    Collapses whitespace (so no newlines), drops angle brackets and non-printable
+    characters (so it cannot close ``<skill_relevance>``), and bounds the length.
+    """
+    collapsed = " ".join(str(name).split())
+    cleaned = "".join(ch for ch in collapsed if ch.isprintable() and ch not in "<>")
+    return cleaned[:MAX_SKILL_NAME_CHARS].strip()
+
+
+def _relative_parts(path: Path, base: Path) -> tuple[str, ...]:
+    """Path parts relative to *base*, following symlinks when the target lives outside it."""
+    for candidate, root in (
+        (path, base),
+        (Path(os.path.realpath(path)), Path(os.path.realpath(base))),
+    ):
+        try:
+            return candidate.relative_to(root).parts
+        except ValueError:
+            continue
+    return (path.parent.name,)
 
 
 def skills_root() -> Path:
@@ -90,7 +115,8 @@ def parse_skill(
         if not meta:
             meta = _fallback_frontmatter(block)
 
-    name = (meta.get("name") or path.parent.name).strip()
+    raw_name = meta.get("name") or path.parent.name
+    name = sanitize_skill_name(raw_name) or sanitize_skill_name(path.parent.name) or "skill"
     description = " ".join((meta.get("description") or "").split())
     if not description:
         for line in body.splitlines():
@@ -99,11 +125,7 @@ def parse_skill(
                 break
 
     base = Path(root) if root else skills_root()
-    try:
-        relative = path.parent.relative_to(base)
-    except ValueError:
-        relative = None
-    parts = relative.parts if relative is not None else (path.parent.name,)
+    parts = _relative_parts(path.parent, base)
     category = parts[0] if len(parts) > 1 else "root"
 
     return Skill(
@@ -124,11 +146,18 @@ def load_roster(
 ) -> list[Skill]:
     base = Path(root) if root else skills_root()
     skills: list[Skill] = []
-    for path in sorted(base.rglob("SKILL.md")):
-        try:
-            relative_parts = path.relative_to(base).parts
-        except ValueError:
-            relative_parts = path.parts
+    visited: set[str] = set()
+    for dirpath, dirnames, filenames in os.walk(base, followlinks=True):
+        real_dir = os.path.realpath(dirpath)
+        if real_dir in visited:
+            dirnames[:] = []
+            continue
+        visited.add(real_dir)
+        dirnames[:] = sorted(name for name in dirnames if not name.startswith("."))
+        if "SKILL.md" not in filenames:
+            continue
+        path = Path(dirpath) / "SKILL.md"
+        relative_parts = _relative_parts(path, base)
         if any(part.startswith(".") for part in relative_parts):
             continue
         skill = parse_skill(path, root=base, excerpt_chars=excerpt_chars)

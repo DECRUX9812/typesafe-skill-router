@@ -17,7 +17,7 @@ from typing import Any, Sequence
 
 from .client import Response, SystemOneClient, Usage
 from .primitives import choice, noul
-from .roster import Skill, shortlist_criteria
+from .roster import Skill, sanitize_skill_name, shortlist_criteria
 
 SHORTLIST = 3  # candidates carried from the first request into the second
 EXCERPT_CHARS = 700  # SKILL.md characters each candidate brings
@@ -233,18 +233,22 @@ def rerank(
     }
 
 
-def suggestion_block(names: Sequence[str]) -> str:
+def suggestion_block(names: Sequence[str]) -> str | None:
     """What gets appended after the roster, in the suggestion.
+
+    Returns ``None`` when there is nothing to suggest: the empty-case block is never
+    injected, and a library caller should not have to know that from the hook alone.
 
     This string is a measured input rather than prose: it goes to the agent, so it is part
     of every graded turn's cache key. Editing a word here silently invalidates the shipped
     results and costs a live re-run to restore them. Text copied verbatim from the cookbook.
     """
+    safe_names = [name for name in (sanitize_skill_name(n) for n in names) if name]
+    if not safe_names:
+        return None
     body = (
-        f"Relevant to the current request: {', '.join(names)}. Ignore this if it does not "
+        f"Relevant to the current request: {', '.join(safe_names)}. Ignore this if it does not "
         "fit what the user actually asked for."
-        if names
-        else "No skill in the roster appears relevant to this request."
     )
     return f"\n\n<skill_relevance>\n{body}\n</skill_relevance>"
 
@@ -270,7 +274,7 @@ class Suggestion:
     def skill(self) -> str | None:
         return self.names[0] if self.names else None
 
-    def block(self) -> str:
+    def block(self) -> str | None:
         return suggestion_block(self.names)
 
     def as_dict(self) -> dict[str, Any]:

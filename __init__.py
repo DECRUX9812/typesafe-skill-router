@@ -56,10 +56,11 @@ DEFAULTS: Dict[str, Any] = {
     "excerpt": 700,            # SKILL.md characters each candidate brings
     "timeout": 10.0,           # wall-clock seconds one routing decision may take
     "suggest_chars": 4000,     # longer user messages are left alone
-    "model": "jev-latest",
+    # Named jev_model because Hermes reserves the `model` plugin-settings root.
+    "jev_model": "jev-latest",
     "base_url": "",            # default https://api.typesafe.ai
     "roster_dir": "",          # default <hermes home>/skills
-    "cache_path": "",          # default <hermes home>/plugins/<plugin>/cache.json
+    "cache_path": "",          # default <hermes home>/plugin-state/<plugin>/cache.json
     "log_path": "",            # default <hermes home>/logs/<plugin>.log
 }
 
@@ -114,6 +115,50 @@ def _setting(ctx: Any, key: str) -> Any:
         return DEFAULTS[key]
 
 
+#: Earlier name of ``jev_model``. Kept readable for hosts that still accept it.
+LEGACY_MODEL_KEY = "model"
+_legacy_model_readable: Optional[bool] = None
+
+
+def _host_accepts_legacy_model_key() -> bool:
+    """False when this Hermes rejects ``model`` as a plugin setting key (a reserved root).
+
+    Asking such a host for ``model`` logs a WARNING on every call and can never return a
+    value, so the legacy read is skipped there. The check uses Hermes' own validator, which
+    logs nothing; hosts without it (older Hermes, tests, standalone) keep the legacy read.
+    """
+    global _legacy_model_readable
+    if _legacy_model_readable is None:
+        try:
+            from hermes_cli.plugins_state import _plugin_relative_segments
+        except Exception:
+            _legacy_model_readable = True
+        else:
+            try:
+                _plugin_relative_segments(LEGACY_MODEL_KEY)
+                _legacy_model_readable = True
+            except ValueError:
+                _legacy_model_readable = False
+    return _legacy_model_readable
+
+
+def _model_setting(ctx: Any) -> str:
+    try:
+        value = ctx.get_config("jev_model", None)
+    except Exception:
+        value = None
+    if value:
+        return str(value)
+    if _host_accepts_legacy_model_key():
+        try:
+            legacy = ctx.get_config(LEGACY_MODEL_KEY, None)
+        except Exception:
+            legacy = None
+        if legacy:
+            return str(legacy)
+    return str(DEFAULTS["jev_model"])
+
+
 def _settings(ctx: Any) -> Dict[str, Any]:
     return {
         "enabled": _as_bool(_setting(ctx, "enabled"), DEFAULTS["enabled"]),
@@ -125,7 +170,7 @@ def _settings(ctx: Any) -> Dict[str, Any]:
         "excerpt": max(80, _as_int(_setting(ctx, "excerpt"), DEFAULTS["excerpt"])),
         "timeout": max(1.0, _as_float(_setting(ctx, "timeout"), DEFAULTS["timeout"])),
         "suggest_chars": max(0, _as_int(_setting(ctx, "suggest_chars"), DEFAULTS["suggest_chars"])),
-        "model": str(_setting(ctx, "model") or DEFAULTS["model"]),
+        "model": _model_setting(ctx),
         "base_url": str(_setting(ctx, "base_url") or ""),
         "roster_dir": str(_setting(ctx, "roster_dir") or ""),
         "cache_path": str(_setting(ctx, "cache_path") or ""),
@@ -134,21 +179,21 @@ def _settings(ctx: Any) -> Dict[str, Any]:
 
 
 def _state_dir() -> Path:
-    return hermes_home() / "plugins" / PLUGIN_NAME
+    return hermes_home() / "plugin-state" / PLUGIN_NAME  # never inside the plugin dir: Hermes hashes it into the env key
 
 
-def cache_path(ctx: Any) -> Path:
-    configured = _settings(ctx)["cache_path"]
+def cache_path(ctx: Any, settings: Optional[Dict[str, Any]] = None) -> Path:
+    configured = (settings or _settings(ctx))["cache_path"]
     return Path(configured).expanduser() if configured else _state_dir() / "cache.json"
 
 
-def log_path(ctx: Any) -> Path:
-    configured = _settings(ctx)["log_path"]
+def log_path(ctx: Any, settings: Optional[Dict[str, Any]] = None) -> Path:
+    configured = (settings or _settings(ctx))["log_path"]
     return Path(configured).expanduser() if configured else hermes_home() / "logs" / f"{PLUGIN_NAME}.log"
 
 
-def roster_dir(ctx: Any) -> Path:
-    configured = _settings(ctx)["roster_dir"]
+def roster_dir(ctx: Any, settings: Optional[Dict[str, Any]] = None) -> Path:
+    configured = (settings or _settings(ctx))["roster_dir"]
     return Path(configured).expanduser() if configured else skills_root()
 
 
@@ -258,12 +303,12 @@ def _disabled_skill_names() -> "set[str]":
         return set()
 
 
-def _roster(ctx: Any) -> List[Skill]:
+def _roster(ctx: Any, settings: Optional[Dict[str, Any]] = None) -> List[Skill]:
     """The live roster. The directory scan is cached for ``_ROSTER_TTL`` seconds
     (installs change under us), but the disabled-skill filter runs on every call —
     the cache key is only the directory, while the filtered result also depends on
     config.yaml and the session platform, both mutable inside the TTL."""
-    directory = roster_dir(ctx)
+    directory = roster_dir(ctx, settings)
     key = str(directory)
     now = time.time()
     with _roster_lock:
@@ -282,27 +327,28 @@ def _client(ctx: Any, settings: Dict[str, Any]) -> SystemOneClient:
     return SystemOneClient(
         base_url=settings["base_url"] or None,
         model=settings["model"],
-        cache=JsonCache(cache_path(ctx)),
+        cache=JsonCache(cache_path(ctx, settings)),
         timeout=settings["timeout"],
     )
 
 
 def api_key_present() -> bool:
-    if os.environ.get("TYPESAFE_API_KEY", "").strip():
-        return True
-    from .typesafe_router.client import env_file, load_env_file
+    """Whether this turn's profile has ``TYPESAFE_API_KEY`` (via Hermes' secret scope)."""
+    try:
+        from .typesafe_router.client import resolve_api_key
+    except ImportError:
+        from typesafe_router.client import resolve_api_key
 
-    load_env_file()
-    return bool(os.environ.get("TYPESAFE_API_KEY", "").strip())
+    return bool(resolve_api_key())
 
 
 # ─── the hook ────────────────────────────────────────────────────────────────
 def route(ctx: Any, request: str) -> Optional[dict]:
     """One routing decision. Returns the block to inject, or ``None`` for silence."""
-    settings = _settings(ctx)
-    path = log_path(ctx)
-    if not settings["enabled"]:
+    if not _as_bool(_setting(ctx, "enabled"), DEFAULTS["enabled"]):
         return None
+    settings = _settings(ctx)
+    path = log_path(ctx, settings)
     if not isinstance(request, str):
         return None  # multimodal content parts: not a routing question
     text = request.strip()
@@ -317,9 +363,9 @@ def route(ctx: Any, request: str) -> Optional[dict]:
         )
         return None
 
-    skills = _roster(ctx)
+    skills = _roster(ctx, settings)
     if not skills:
-        _notify_once(path, "no-roster", "skip", f"no skills found under {roster_dir(ctx)}")
+        _notify_once(path, "no-roster", "skip", f"no skills found under {roster_dir(ctx, settings)}")
         return None
 
     client = _client(ctx, settings)
@@ -345,7 +391,8 @@ def route(ctx: Any, request: str) -> Optional[dict]:
         f"{result.skill or '-'} gate={result.gate:.4g} {elapsed:.3f}s "
         f"cached={result.usage.cached_calls}",
     )
-    return {"context": result.block()} if result.names else None
+    block = result.block()
+    return {"context": block} if block else None
 
 
 def pre_llm_call(user_message: Any = None, **kwargs: Any) -> Optional[dict]:
@@ -380,7 +427,6 @@ def _cli_setup(ctx: Any):
 def _cli_handler(ctx: Any):
     def handler(args) -> int:
         action = getattr(args, "action", None) or "status"
-        path = log_path(ctx)
 
         if action in {"on", "off"}:
             ctx.set_config("enabled", action == "on")
@@ -395,27 +441,27 @@ def _cli_handler(ctx: Any):
 
         if action == "status":
             settings = _settings(ctx)
-            skills = _roster(ctx)
+            skills = _roster(ctx, settings)
             info = stats(skills) if skills else {"skills": 0, "categories": 0}
-            cache = JsonCache(cache_path(ctx))
+            cache = JsonCache(cache_path(ctx, settings))
             print(f"{PLUGIN_NAME} {PLUGIN_VERSION}")
             print(f"  enabled   : {settings['enabled']}  ({'on' if settings['enabled'] else 'off'})")
             print(f"  thresholds: gate {settings['gate']:.2f} / fits {settings['fits']:.2f} "
                   f"/ margin {settings['fits_margin']:.2f} / shortlist {settings['shortlist']}")
-            print(f"  roster    : {roster_dir(ctx)} — {info['skills']} skills, "
-                  f"{info['categories']} categories")
+            print(f"  roster    : {roster_dir(ctx, settings)} — {info['skills']} skills "
+                  f"(live roster; dot-directories skipped), {info['categories']} categories")
             print(f"  model     : {settings['model']} @ {settings['base_url'] or 'https://api.typesafe.ai'}")
             print(f"  api key   : {'present' if api_key_present() else 'MISSING (TYPESAFE_API_KEY)'}")
-            print(f"  cache     : {cache_path(ctx)} — {len(cache)} cached answers")
-            print(f"  log       : {path}")
+            print(f"  cache     : {cache_path(ctx, settings)} — {len(cache)} cached answers")
+            print(f"  log       : {log_path(ctx, settings)}")
             print(f"  budget    : {settings['timeout']:.0f}s per turn, "
                   f"skips messages over {settings['suggest_chars']} chars")
             return 0
 
         if action == "suggest":
             text = args.text
-            skills = _roster(ctx)
             settings = _settings(ctx)
+            skills = _roster(ctx, settings)
             client = _client(ctx, settings)
             result = suggest(
                 client, text, skills,
@@ -430,27 +476,25 @@ def _cli_handler(ctx: Any):
 
         if action == "check":
             problems = []
+            settings = _settings(ctx)
             key = api_key_present()
             if not key:
                 problems.append("TYPESAFE_API_KEY is not set (<hermes home>/.env)")
-            skills = _roster(ctx)
+            skills = _roster(ctx, settings)
             if not skills:
-                problems.append(f"no skills found under {roster_dir(ctx)}")
+                problems.append(f"no skills found under {roster_dir(ctx, settings)}")
             try:
-                cache_path(ctx).parent.mkdir(parents=True, exist_ok=True)
-                (cache_path(ctx).parent / ".write-test").touch()
-                (cache_path(ctx).parent / ".write-test").unlink()
+                cache_path(ctx, settings).parent.mkdir(parents=True, exist_ok=True)
+                (cache_path(ctx, settings).parent / ".write-test").touch()
+                (cache_path(ctx, settings).parent / ".write-test").unlink()
             except OSError as exc:
                 problems.append(f"cache dir is not writable: {exc}")
-            print(f"  roster  : {len(skills)} skills under {roster_dir(ctx)}")
+            print(f"  roster  : {len(skills)} skills under {roster_dir(ctx, settings)}")
             print(f"  api key : {'present' if key else 'MISSING'}")
-            print(f"  cache   : {cache_path(ctx)}")
-            print(f"  log     : {log_path(ctx)}")
+            print(f"  cache   : {cache_path(ctx, settings)}")
+            print(f"  log     : {log_path(ctx, settings)}")
             if getattr(args, "live", False):
-                from .typesafe_router.client import env_file, load_env_file
-
-                load_env_file(env_file())
-                probe = _client(ctx, _settings(ctx)).probe()
+                probe = _client(ctx, settings).probe()
                 print(f"  live    : model {probe['model']} answered probe "
                       f"{probe['answer']:.3f} ({probe['usage']['cost_usd']} USD)")
             for problem in problems:
