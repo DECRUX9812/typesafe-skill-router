@@ -33,10 +33,10 @@ def env_file() -> Path:
     root = Path(home) if home else (Path.home() / ".hermes")
     return root / ".env"
 
-# Published in the re-ranking cookbook (token counts -> $0.0645 for 1,536,002 in /
-# 25,200 out). Verify against https://console.typesafe.ai before quoting to anyone.
-PRICE_PER_MTOK_IN = 0.04
-PRICE_PER_MTOK_OUT = 0.13
+# TypeSafe's models page (https://docs.typesafe.ai/models, checked 2026-12-21):
+# $0.042 per million input tokens; output tokens are free.
+PRICE_PER_MTOK_IN = 0.042
+PRICE_PER_MTOK_OUT = 0.0
 
 
 class SystemOneError(RuntimeError):
@@ -57,7 +57,11 @@ class MissingAPIKey(SystemOneError):
 
 
 def load_env_file(path: str | Path | None = None) -> dict[str, str]:
-    """Load KEY=VALUE pairs from .env into os.environ (real env wins). Returns what it saw."""
+    """Parse KEY=VALUE pairs from a .env file and return them. Never touches ``os.environ``.
+
+    Standalone use only (no Hermes importable). Copying the file into ``os.environ`` would
+    hand one profile's secrets to every profile a multiplexed Hermes process serves.
+    """
     target = Path(path) if path else env_file()
     found: dict[str, str] = {}
     if not target.exists():
@@ -70,9 +74,26 @@ def load_env_file(path: str | Path | None = None) -> dict[str, str]:
         key = key.strip()
         value = value.strip().strip('"').strip("'")
         found[key] = value
-        if value:
-            os.environ.setdefault(key, value)
     return found
+
+
+API_KEY_ENV = "TYPESAFE_API_KEY"
+
+
+def resolve_api_key() -> str:
+    """``TYPESAFE_API_KEY`` for the profile running this turn.
+
+    Inside Hermes the key comes from ``agent.secret_scope.get_secret``, which honours the
+    per-turn profile scope; under multiplexing with no scope bound it raises, and that error
+    is kept (it is a host scoping bug, not a missing key). Outside Hermes (tests, standalone
+    scripts) the process environment wins, then ``<HERMES_HOME>/.env``.
+    """
+    try:
+        from agent.secret_scope import get_secret
+    except ImportError:
+        value = os.environ.get(API_KEY_ENV, "").strip()
+        return value or load_env_file().get(API_KEY_ENV, "").strip()
+    return str(get_secret(API_KEY_ENV, "") or "").strip()
 
 
 @dataclass
@@ -191,8 +212,7 @@ class SystemOneClient:
         max_retries: int = 4,
         sleeper=time.sleep,
     ):
-        load_env_file()
-        self.api_key = api_key or os.environ.get("TYPESAFE_API_KEY", "").strip()
+        self.api_key = api_key or resolve_api_key()
         self.base_url = (base_url or os.environ.get("TYPESAFE_BASE_URL") or DEFAULT_BASE_URL).rstrip("/")
         self.model = model or os.environ.get("TYPESAFE_DEFAULT_MODEL") or DEFAULT_MODEL
         self.cache = cache

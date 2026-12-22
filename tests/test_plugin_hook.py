@@ -356,3 +356,12 @@ def test_config_changes_take_effect_inside_the_roster_ttl(skills_dir, tmp_path, 
     names = {s.name for s in module._roster(ctx)}  # same TTL window, no cache clear
     assert "spam-sweep" not in names
     assert {"gmail-cleanup", "plain"} <= names
+
+
+def test_cli_status_notes_dot_directories_are_skipped(env, capsys):
+    module = plugin_module()
+    ctx = _ctx(module, env)
+    handler = module.register.__globals__["_cli_handler"](ctx)
+    assert handler(type("A", (), {"action": "status"})()) == 0
+    out = capsys.readouterr().out
+    assert "dot-directories skipped" in out

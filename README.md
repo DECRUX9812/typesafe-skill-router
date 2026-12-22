@@ -65,9 +65,9 @@ Under `plugins.entries.typesafe-skill-router.settings` in `config.yaml` (all opt
 | `excerpt` | `700` | Characters of `SKILL.md` shown per shortlisted candidate. |
 | `timeout` | `10.0` | Wall-clock budget for one routing decision. |
 | `suggest_chars` | `4000` | Requests longer than this are left alone. |
-| `model` / `base_url` | `jev-latest` / TypeSafe API | Endpoint overrides. |
+| `jev_model` / `base_url` | `jev-latest` / TypeSafe API | Endpoint overrides. `jev_model` was called `model` in earlier releases; Hermes reserves `model` for its own config, so the old key is read only on hosts that still accept it. |
 | `roster_dir` | `<hermes home>/skills` | Where the roster is read from. |
-| `cache_path` | `<hermes home>/plugins/typesafe-skill-router/cache.json` | Answers are cached by request. |
+| `cache_path` | `<hermes home>/plugin-state/typesafe-skill-router/cache.json` | Answers are cached by request. Kept outside the plugin directory, because Hermes rebuilds the plugin environment whenever a file inside it changes. |
 | `log_path` | `<hermes home>/logs/typesafe-skill-router.log` | One line per routed turn. |
 
 Thresholds live in code, and the answers are cached, so re-tuning them costs nothing: change a
@@ -93,12 +93,11 @@ Turn it off at any time with `hermes typesafe-skill-router off` (or `enabled: fa
 
 ## Cost and latency
 
-Measured on one machine with a 292-skill roster: **~0.6–1.2 s per routed turn**, **~$0.001 per
-request**, 3 API calls (2 chunks + the shortlist). Output tokens are not negligible — a
-240-option `Choice` returns a 240-number distribution, so budget for them. A second,
-independent measurement on a 131-skill roster (single chunk, n=12) came in lower on cost and
-higher on latency: **~$0.0002 per routed turn, p50 1.93 s, max 8.56 s**. Latency is the real
-budget item — it lands on every routed turn.
+Measured on one machine with a 292-skill roster: **~0.6–1.2 s per routed turn**, **well under
+$0.001 per request**, 3 API calls (2 chunks + the shortlist). TypeSafe bills **$0.042 per
+million input tokens**; output tokens are free. A second, independent measurement on a
+131-skill roster (single chunk, n=12) came in at **~$0.0002 per routed turn, p50 1.93 s, max
+8.56 s**. Latency is the real budget item — it lands on every routed turn.
 
 The vendor publishes an agent-level effect for the same idea (315 graded turns, block placed in
 the system prompt): wrong skill loads 16.8% → 7.3%, needless loads 9.8% → 4.0%, 37 turns fixed

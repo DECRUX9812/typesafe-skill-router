@@ -67,3 +67,11 @@ def test_readme_exists_and_documents_the_privacy_boundary():
     assert readme, "README.md is required for catalog review"
     assert "TYPESAFE_API_KEY" in readme
     assert "what leaves your machine" in readme.lower() or "what is sent" in readme.lower()
+
+
+def test_model_setting_is_jev_model_and_not_reserved():
+    module = plugin_module()
+    assert "jev_model" in module.DEFAULTS
+    assert "model" not in module.DEFAULTS
+    assert not (set(module.DEFAULTS) & StubContext.RESERVED_ROOTS)
+    assert "jev_model" in MANIFEST["config_schema"]
